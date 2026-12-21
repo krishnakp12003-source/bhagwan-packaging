@@ -1,0 +1,783 @@
+<!-- ... existing code ... -->
+    let ownerTab = "dash"; // "dash" | "create" | "inprod" | "finished" | "loading" | "loaded" | "dispatched"
+    let supTab = "prod";   // "prod" | "disp"
+    let dashSearch = "";
+    let inProdSearch = "";
+    let finishedSearch = "";
+    let loadingSearch = "";
+    let loadedSearch = "";
+    let logSearch = "";
+// ... existing code ... -->
+      const nav = $("#nav-tabs");
+      if (me.role === "owner") {
+        const inProdCount = state.batches.reduce((acc, b) => acc + b.jobs.filter((j) => jobMetrics(j).underProduction > 0).length, 0);
+        const readyClubbedCount = getClubbedFinishedJobs("").length;
+        const draftAndSentCount = state.loadingBatches.filter((lb) => lb.status === "draft" || lb.status === "pending_loading").length;
+        const loadedCount = state.loadingBatches.filter((lb) => lb.status === "loaded").length;
+        const billedCount = state.loadingBatches.filter((lb) => lb.status === "billed").length + state.legacyDispatches.length;
+
+        const ownerTabs = [
+          ["dash", "Dashboard", null],
+          ["create", "Create Batch", null],
+          ["inprod", "In Production Queue", inProdCount || null],
+          ["finished", "Finished Goods (Job Wise)", readyClubbedCount || null],
+          ["loading", "Draft & Pending Loads", draftAndSentCount || null],
+          ["loaded", "Loaded Goods", loadedCount || null],
+          ["dispatched", "Billed & Dispatched", billedCount || null]
+        ];
+        nav.innerHTML = ownerTabs.map(([k, label, badge]) => `
+          <button class="${ownerTab === k ? "on" : ""}" onclick="goOwnerTab('${k}')">
+            ${label}${badge ? `<span class="tab-badge">${badge}</span>` : ""}
+          </button>`).join("");
+
+        if (ownerTab === "dash") renderOwnerDashboard();
+        else if (ownerTab === "create") renderOwnerCreateBatch();
+        else if (ownerTab === "inprod") renderOwnerInProduction();
+        else if (ownerTab === "finished") renderOwnerFinishedGoods();
+        else if (ownerTab === "loading") renderOwnerLoadingBatches();
+        else if (ownerTab === "loaded") renderOwnerLoadedGoods();
+        else renderOwnerDispatchedGoods();
+
+        installBatchLinkObserver();
+        enhanceBatchLinks();
+      } else {
+// ... existing code ... -->
+          <div id="lb-draft-root"></div>
+        </div>
+
+        ${(draftLoads.length || pendingLoads.length)
+          ? `<div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;background:var(--navy-soft);border-color:#c7c9f2">
+               <div>
+                 <b style="color:var(--navy)">You have ${draftLoads.length} Draft &amp; ${pendingLoads.length} Sent Loading Batch(es)</b>
+                 <div class="subtitle">Assign saved drafts to the Supervisor whenever you are ready to dispatch.</div>
+               </div>
+               <button class="sm navy-btn" onclick="goOwnerTab('loading')">Open Draft &amp; Pending Loads →</button>
+             </div>`
+          : ""}`;
+
+      renderFinishedListOnly();
+      renderLoadDraftBox();
+    }
+
+    // =========================================================================
+    // OWNER VIEW 4B: DRAFT & PENDING LOADING BATCHES (ASSIGN WHENEVER READY)
+    // =========================================================================
+    function renderOwnerLoadingBatches() {
+      $("#view-root").innerHTML = `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Draft &amp; Pending Loading Batches</h2>
+              <p class="subtitle">Save loading batches as Drafts to reserve stock, then click <b>Assign to Supervisor</b> whenever you want them loaded.</p>
+            </div>
+            <button class="sm pri" onclick="goOwnerTab('finished')">+ Build New Load Batch</button>
+          </div>
+          <div class="filter-bar">
+            <input type="text" id="loading-search" placeholder="Search by Client / Remarks, Loading Batch #, Job #, or Item..." value="${esc(loadingSearch)}" oninput="loadingSearch=this.value;renderLoadingBatchesListOnly()">
+          </div>
+          <div id="loading-batches-root"></div>
+        </div>`;
+      renderLoadingBatchesListOnly();
+    }
+
+    function renderLoadingBatchesListOnly() {
+      const root = $("#loading-batches-root");
+      if (!root) return;
+      const q = loadingSearch.trim().toLowerCase();
+
+      const matchesSearch = (lb) => {
+        if (!q) return true;
+        return (
+          lb.loading_batch_no.toLowerCase().includes(q) ||
+          (lb.client_note || "").toLowerCase().includes(q) ||
+          (lb.items || []).some((it) =>
+            it.job_no.toLowerCase().includes(q) ||
+            (it.item || "").toLowerCase().includes(q) ||
+            (it.client_filter || "").toLowerCase().includes(q) ||
+            clientsForJob(it.job_no).some((c) => c.toLowerCase().includes(q))
+          )
+        );
+      };
+
+      const draftLoads = state.loadingBatches.filter((lb) => lb.status === "draft" && matchesSearch(lb));
+      const pendingLoads = state.loadingBatches.filter((lb) => lb.status === "pending_loading" && matchesSearch(lb));
+
+      root.innerHTML = `
+        <h3 style="margin:6px 0 10px">1. Draft Loading Batches (${draftLoads.length})</h3>
+        ${draftLoads.length
+          ? draftLoads.map((lb) => `
+              <div class="batch-card" style="margin-bottom:12px;border-left:4px solid var(--navy)">
+                <div class="batch-top" style="margin-bottom:8px">
+                  <div>
+                    <a class="batch-link" style="font-family:'Raleway',sans-serif;font-weight:800;font-size:15px" onclick="openLoadingBatchSummary('${lb.id}')" title="Click to view Loading Batch summary">${esc(lb.loading_batch_no)}</a>
+                    <span class="pill pill-navy" style="margin-left:6px">Draft · Stock Reserved</span>
+                    <div class="subtitle">${lb.client_note ? "<b>" + esc(lb.client_note) + "</b> · " : ""}Saved ${fmtDateTime(lb.created_at)}</div>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button class="sm pri" onclick="sendDraftToSupervisor('${lb.id}')">Assign to Supervisor</button>
+                    <button class="sm" onclick="openEditLoadingBatchModal('${lb.id}')">Edit</button>
+                    <button class="sm danger" onclick="deleteLoadingBatch('${lb.id}')">Delete Draft</button>
+                  </div>
+                </div>
+                <div class="scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Job #</th>
+                        <th>Item</th>
+                        <th class="num">Reserved Qty</th>
+                        <th class="num">Total Finished</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${(lb.items || []).map((it) => `
+                        <tr>
+                          <td><b>${esc(it.job_no)}</b>${it.client_filter ? ` <span class="pill pill-gray" style="font-size:10.5px">${esc(it.client_filter)}</span>` : ""}</td>
+                          <td>${esc(it.item || "—")}</td>
+                          <td class="num"><span class="pill pill-navy">${it.assigned_qty}</span></td>
+                          <td class="num">${totalFinishedAvailableForJob(it.job_no)}</td>
+                        </tr>`).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`).join("")
+          : `<div class="empty" style="border:1px dashed var(--border);border-radius:10px;margin-bottom:16px">No draft loading batches${q ? " matching your search" : ""}. Go to <b>Finished Goods (Job Wise)</b> and click <b>Save as Draft</b>.</div>`}
+
+        <h3 style="margin:18px 0 10px">2. Assigned to Supervisor — Awaiting Loading (${pendingLoads.length})</h3>
+        ${pendingLoads.length
+          ? pendingLoads.map((lb) => `
+              <div class="batch-card" style="margin-bottom:12px;border-left:4px solid var(--primary)">
+                <div class="batch-top" style="margin-bottom:8px">
+                  <div>
+                    <a class="batch-link" style="font-family:'Raleway',sans-serif;font-weight:800;font-size:15px" onclick="openLoadingBatchSummary('${lb.id}')" title="Click to view Loading Batch summary">${esc(lb.loading_batch_no)}</a>
+                    <span class="pill pill-orange" style="margin-left:6px">In Supervisor Loading Queue</span>
+                    <div class="subtitle">${lb.client_note ? "<b>" + esc(lb.client_note) + "</b> · " : ""}Created ${fmtDateTime(lb.created_at)}</div>
+                  </div>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap">
+                    <button class="sm" onclick="movePendingToDraft('${lb.id}')">Move Back to Draft</button>
+                    <button class="sm" onclick="openEditLoadingBatchModal('${lb.id}')">Edit</button>
+                    <button class="sm danger" onclick="deleteLoadingBatch('${lb.id}')">Cancel Batch</button>
+                  </div>
+                </div>
+                <div class="scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Job #</th>
+                        <th>Item</th>
+                        <th class="num">Assigned Load Qty</th>
+                        <th class="num">Total Finished Avail.</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${(lb.items || []).map((it) => `
+                        <tr>
+                          <td><b>${esc(it.job_no)}</b>${it.client_filter ? ` <span class="pill pill-gray" style="font-size:10.5px">${esc(it.client_filter)}</span>` : ""}</td>
+                          <td>${esc(it.item || "—")}</td>
+                          <td class="num"><span class="pill pill-orange">${it.assigned_qty}</span></td>
+                          <td class="num">${totalFinishedAvailableForJob(it.job_no)}</td>
+                        </tr>`).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`).join("")
+          : `<div class="empty" style="border:1px dashed var(--border);border-radius:10px">No loading batches pending with Supervisor right now.</div>`}`;
+    }
+
+    async function movePendingToDraft(lbId) {
+      const lb = state.loadingBatches.find((x) => x.id === lbId && x.status === "pending_loading");
+      if (!lb) return;
+      try {
+        const { error } = await db
+          .from("inv_loading_batches")
+          .update({ status: "draft" })
+          .eq("id", lb.id);
+        if (error) throw error;
+        await loadInventoryData();
+        toast(`Moved ${lb.loading_batch_no} back to Draft (removed from Supervisor queue; stock remains reserved).`);
+        render();
+      } catch (err) {
+        toast("Failed to move to draft: " + err.message, true);
+      }
+    }
+
+    // =========================================================================
+    // CLICKABLE PRODUCTION BATCH & LOADING BATCH SUMMARY MODALS
+    // =========================================================================
+    let batchLinkObserver = null;
+
+    function ensureBatchSummaryStyles() {
+      if ($("#bp-batch-summary-styles")) return;
+      const st = document.createElement("style");
+      st.id = "bp-batch-summary-styles";
+      st.textContent = `
+        .batch-link {
+          color: var(--navy);
+          cursor: pointer;
+          font-weight: 800;
+          text-decoration: none;
+          transition: color 0.15s ease;
+        }
+        .batch-link:hover {
+          text-decoration: underline;
+          color: var(--primary-hover);
+        }
+        .modal.modal-lg {
+          max-width: 680px;
+          max-height: 88vh;
+          overflow-y: auto;
+        }
+        .prof-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+          margin: 12px 0;
+        }
+        .prof-grid-4 {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 10px;
+          margin: 12px 0;
+        }
+        @media (max-width: 640px) {
+          .prof-grid, .prof-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        .prof-item {
+          background: var(--surface-2);
+          border: 1px solid var(--border);
+          border-radius: 9px;
+          padding: 10px 12px;
+        }
+        .prof-item .lbl {
+          font-size: 11px;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: var(--muted);
+        }
+        .prof-item .val {
+          font-size: 15px;
+          font-weight: 800;
+          color: var(--text);
+          margin-top: 2px;
+        }
+        .batch-avatar {
+          width: 44px;
+          height: 44px;
+          border-radius: 50%;
+          display: grid;
+          place-items: center;
+          font-weight: 800;
+          font-size: 15px;
+          flex-shrink: 0;
+        }
+        .stage-steps {
+          display: grid;
+          grid-template-columns: repeat(4, minmax(0, 1fr));
+          gap: 6px;
+          margin: 12px 0;
+        }
+        @media (max-width: 640px) {
+          .stage-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        .stage-step {
+          padding: 8px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--border);
+          background: var(--surface-2);
+          font-size: 11.5px;
+          font-weight: 700;
+          color: var(--muted);
+          text-align: center;
+        }
+        .stage-step.done {
+          background: var(--green-bg);
+          border-color: #86efac;
+          color: var(--green-text);
+        }
+        .stage-step.active {
+          background: var(--primary-soft);
+          border-color: var(--primary);
+          color: #b45309;
+        }
+      `;
+      document.head.appendChild(st);
+    }
+
+    function installBatchLinkObserver() {
+      ensureBatchSummaryStyles();
+      const root = $("#view-root");
+      if (!root || batchLinkObserver) return;
+      batchLinkObserver = new MutationObserver(() => {
+        enhanceBatchLinks();
+      });
+      batchLinkObserver.observe(root, { childList: true, subtree: true });
+    }
+
+    // Turns Production Batch # and Loading Batch # labels across Dashboard & tabs into clickable summary links
+    function enhanceBatchLinks() {
+      const root = $("#view-root");
+      if (!root || !me || me.role !== "owner") return;
+
+      const prodMap = new Map();
+      (state.batches || []).forEach((b) => {
+        const key = String(b.batch_no || b.batchNo || "").trim().toUpperCase();
+        if (key) prodMap.set(key, b.id);
+      });
+
+      const loadMap = new Map();
+      (state.loadingBatches || []).forEach((lb) => {
+        const key = String(lb.loading_batch_no || "").trim().toUpperCase();
+        if (key) loadMap.set(key, lb.id);
+      });
+
+      // Only enhance batch identifiers in first table columns or batch card headers (never numeric qty cells)
+      const candidates = root.querySelectorAll("td:first-child b, td:first-child span, .batch-top span, .batch-top b");
+      candidates.forEach((el) => {
+        if (el.dataset.batchLinkBound || el.closest("button, a, .subtitle, .pill, .veh-pill")) return;
+        if (el.children.length > 0) return;
+        const txt = (el.textContent || "").trim().toUpperCase();
+        if (!txt) return;
+
+        if (prodMap.has(txt)) {
+          const bId = prodMap.get(txt);
+          el.dataset.batchLinkBound = "1";
+          el.classList.add("batch-link");
+          el.title = "Click to view Production Batch summary";
+          el.onclick = (ev) => {
+            ev.stopPropagation();
+            openProdBatchSummary(bId);
+          };
+        } else if (loadMap.has(txt)) {
+          const lbId = loadMap.get(txt);
+          el.dataset.batchLinkBound = "1";
+          el.classList.add("batch-link");
+          el.title = "Click to view Loading Batch summary";
+          el.onclick = (ev) => {
+            ev.stopPropagation();
+            openLoadingBatchSummary(lbId);
+          };
+        }
+      });
+    }
+
+    function openProdBatchSummary(batchId) {
+      ensureBatchSummaryStyles();
+      const b = (state.batches || []).find((x) => x.id === batchId);
+      if (!b) return;
+
+      const batchNo = b.batch_no || b.batchNo || "Batch";
+      const jobs = b.jobs || [];
+      let totalOrdered = 0, totalProduced = 0, totalInProd = 0, totalFinAvail = 0, totalBilled = 0;
+
+      const jobRows = jobs.map((j) => {
+        const m = jobMetrics(j);
+        const target = Number(m.target ?? j.target_qty ?? 0);
+        const produced = Number(m.produced ?? j.produced_qty ?? 0);
+        const inProd = Number(m.underProduction ?? Math.max(0, target - produced));
+        const billed = Number(m.billed ?? m.dispatched ?? j.dispatched_qty ?? 0);
+        const finAvail = Number(m.finishedAvailable ?? m.readyForDispatch ?? Math.max(0, produced - billed));
+
+        totalOrdered += target;
+        totalProduced += produced;
+        totalInProd += inProd;
+        totalFinAvail += finAvail;
+        totalBilled += billed;
+
+        let stPill = `<span class="pill pill-amber">In Production</span>`;
+        if (target > 0 && billed >= target) stPill = `<span class="pill pill-green">Billed</span>`;
+        else if (inProd === 0 && produced > 0) stPill = `<span class="pill pill-navy">Produced</span>`;
+        else if (produced > 0) stPill = `<span class="pill pill-orange">Partial (${Math.round((produced / target) * 100)}%)</span>`;
+
+        return {
+          id: j.id,
+          jobNo: j.job_no || j.jobNo || "—",
+          item: j.item || "—",
+          target, produced, inProd, finAvail, billed, stPill
+        };
+      });
+
+      const prodPct = totalOrdered ? Math.round((totalProduced / totalOrdered) * 100) : 0;
+      const billPct = totalOrdered ? Math.round((totalBilled / totalOrdered) * 100) : 0;
+
+      let statusPill = `<span class="pill pill-gray">No Jobs</span>`;
+      if (totalOrdered > 0) {
+        if (totalBilled >= totalOrdered) statusPill = `<span class="pill pill-green">Completed &amp; Billed</span>`;
+        else if (totalInProd > 0) statusPill = `<span class="pill pill-amber">In Production (${prodPct}%)</span>`;
+        else if (totalBilled > 0) statusPill = `<span class="pill pill-orange">Partially Billed (${billPct}%)</span>`;
+        else statusPill = `<span class="pill pill-navy">Produced · Ready to Load</span>`;
+      }
+
+      // Find any Loading Batches that include jobs from this Production Batch
+      const batchJobNos = new Set(jobRows.map((r) => String(r.jobNo).trim().toUpperCase()));
+      const batchJobIds = new Set(jobRows.map((r) => r.id));
+      const linkedLoads = (state.loadingBatches || []).filter((lb) =>
+        (lb.items || []).some((it) => {
+          const jMatch = batchJobNos.has(String(it.job_no || "").trim().toUpperCase());
+          const dMatch = Array.isArray(it.deductions) && it.deductions.some((d) => batchJobIds.has(d.job_id));
+          return jMatch || dMatch;
+        })
+      );
+
+      const lbStatusMeta = {
+        draft: { label: "Draft", cls: "pill-navy" },
+        pending_loading: { label: "Assigned to Supervisor", cls: "pill-orange" },
+        loaded: { label: "Loaded (Awaiting Bill)", cls: "pill-amber" },
+        billed: { label: "Billed & Dispatched", cls: "pill-green" }
+      };
+
+      $("#modal-root").innerHTML = `
+        <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+          <div class="modal modal-lg">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="batch-avatar" style="background:var(--navy-soft);color:var(--navy)">PB</div>
+                <div>
+                  <h3 style="margin:0">${esc(batchNo)} ${statusPill}</h3>
+                  <div class="subtitle">Production Batch Summary</div>
+                </div>
+              </div>
+              <button class="sm" onclick="closeModal()">Close</button>
+            </div>
+
+            <div class="prof-grid">
+              <div class="prof-item">
+                <div class="lbl">Client / Remarks</div>
+                <div class="val">${esc(b.note || "Not specified")}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Created Date &amp; Time</div>
+                <div class="val">${fmtDateTime(b.created_at || b.createdAt)}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Total Jobs</div>
+                <div class="val">${jobs.length}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Production Progress</div>
+                <div class="val" style="color:var(--navy)">${totalProduced} / ${totalOrdered} (${prodPct}%)</div>
+                <div class="prog-track" style="margin:6px 0 0;height:7px">
+                  <div class="prog-seg" style="width:${totalOrdered ? (totalBilled / totalOrdered) * 100 : 0}%;background:var(--green)"></div>
+                  <div class="prog-seg" style="width:${totalOrdered ? (totalFinAvail / totalOrdered) * 100 : 0}%;background:#2563eb"></div>
+                  <div class="prog-seg" style="width:${totalOrdered ? (totalInProd / totalOrdered) * 100 : 0}%;background:#fbbf24"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="prof-grid-4">
+              <div class="prof-item">
+                <div class="lbl">Ordered</div>
+                <div class="val">${totalOrdered}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">In Production</div>
+                <div class="val" style="color:var(--amber-text)">${totalInProd}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Finished Avail.</div>
+                <div class="val" style="color:#1d4ed8">${totalFinAvail}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Billed</div>
+                <div class="val" style="color:var(--green-text)">${totalBilled}</div>
+              </div>
+            </div>
+
+            <div style="margin-top:14px">
+              <h3 style="margin:0 0 8px;font-size:15px">Jobs in This Batch (${jobRows.length})</h3>
+              <div class="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Job #</th>
+                      <th>Item</th>
+                      <th class="num">Ordered</th>
+                      <th class="num">Produced</th>
+                      <th class="num">In Prod.</th>
+                      <th class="num">Fin. Avail.</th>
+                      <th class="num">Billed</th>
+                      <th>Stage</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${jobRows.map((r) => `
+                      <tr>
+                        <td><b>${esc(r.jobNo)}</b></td>
+                        <td>${esc(r.item)}</td>
+                        <td class="num"><b>${r.target}</b></td>
+                        <td class="num">${r.produced}</td>
+                        <td class="num">${r.inProd > 0 ? `<span class="pill pill-amber">${r.inProd}</span>` : "0"}</td>
+                        <td class="num">${r.finAvail > 0 ? `<span class="pill pill-navy">${r.finAvail}</span>` : "0"}</td>
+                        <td class="num">${r.billed > 0 ? `<span class="pill pill-green">${r.billed}</span>` : "0"}</td>
+                        <td>${r.stPill}</td>
+                      </tr>`).join("") || `<tr><td colspan="8" class="empty">No jobs added to this batch yet.</td></tr>`}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div style="margin-top:16px">
+              <h3 style="margin:0 0 8px;font-size:15px">Related Loading Batches (${linkedLoads.length})</h3>
+              ${linkedLoads.length
+                ? `<div class="scroll">
+                     <table>
+                       <thead>
+                         <tr>
+                           <th>Loading Batch #</th>
+                           <th>Status</th>
+                           <th>Matching Jobs</th>
+                           <th>Vehicle / Invoice</th>
+                         </tr>
+                       </thead>
+                       <tbody>
+                         ${linkedLoads.map((lb) => {
+                           const st = lbStatusMeta[lb.status] || { label: lb.status, cls: "pill-gray" };
+                           const relItems = (lb.items || []).filter((it) => batchJobNos.has(String(it.job_no || "").trim().toUpperCase()));
+                           return `
+                             <tr>
+                               <td><a class="batch-link" onclick="openLoadingBatchSummary('${lb.id}')">${esc(lb.loading_batch_no)}</a></td>
+                               <td><span class="pill ${st.cls}">${st.label}</span></td>
+                               <td>${relItems.map((it) => `<b>${esc(it.job_no)}</b>: ${lb.status === "loaded" || lb.status === "billed" ? it.loaded_qty : it.assigned_qty} pcs`).join(", ")}</td>
+                               <td>${lb.vehicle_no ? `<span class="veh-pill">${esc(lb.vehicle_no)}</span>` : "—"}${lb.invoice_no ? ` <span class="pill pill-gray" style="margin-left:4px">${esc(lb.invoice_no)}</span>` : ""}</td>
+                             </tr>`;
+                         }).join("")}
+                       </tbody>
+                     </table>
+                   </div>`
+                : `<div class="subtitle" style="padding:10px 12px;border:1px dashed var(--border);border-radius:8px">No loading batches created for these jobs yet.</div>`}
+            </div>
+
+            <div class="modal-actions">
+              <button class="sm" onclick="closeModal();openEditBatchModal('${b.id}')">Edit Batch</button>
+              <button class="sm pri" onclick="closeModal()">Done</button>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    function openLoadingBatchSummary(lbId) {
+      ensureBatchSummaryStyles();
+      const lb = (state.loadingBatches || []).find((x) => x.id === lbId);
+      if (!lb) return;
+
+      const items = lb.items || [];
+      const totalAssigned = items.reduce((s, it) => s + (Number(it.assigned_qty) || 0), 0);
+      const totalLoaded = items.reduce((s, it) => s + (Number(it.loaded_qty) || 0), 0);
+      const stageOrder = { draft: 0, pending_loading: 1, loaded: 2, billed: 3 };
+      const curStage = stageOrder[lb.status] ?? 0;
+
+      const statusMeta = {
+        draft: { label: "Draft · Stock Reserved", cls: "pill-navy" },
+        pending_loading: { label: "Assigned to Supervisor", cls: "pill-orange" },
+        loaded: { label: "Loaded · Awaiting Billing", cls: "pill-amber" },
+        billed: { label: "Billed & Dispatched", cls: "pill-green" }
+      }[lb.status] || { label: lb.status, cls: "pill-gray" };
+
+      const stepCls = (idx) => (idx < curStage ? "done" : idx === curStage ? (curStage === 3 ? "done" : "active") : "");
+      const prodById = new Map((state.batches || []).map((b) => [b.id, b]));
+
+      $("#modal-root").innerHTML = `
+        <div class="modal-bg" onclick="if(event.target===this)closeModal()">
+          <div class="modal modal-lg">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px">
+              <div style="display:flex;align-items:center;gap:12px">
+                <div class="batch-avatar" style="background:var(--primary-soft);color:var(--primary-hover)">LB</div>
+                <div>
+                  <h3 style="margin:0">${esc(lb.loading_batch_no)} <span class="pill ${statusMeta.cls}">${statusMeta.label}</span></h3>
+                  <div class="subtitle">Loading Batch Summary</div>
+                </div>
+              </div>
+              <button class="sm" onclick="closeModal()">Close</button>
+            </div>
+
+            <div class="stage-steps">
+              <div class="stage-step ${stepCls(0)}">1. Draft</div>
+              <div class="stage-step ${stepCls(1)}">2. Assigned</div>
+              <div class="stage-step ${stepCls(2)}">3. Loaded</div>
+              <div class="stage-step ${stepCls(3)}">4. Billed</div>
+            </div>
+
+            <div class="prof-grid">
+              <div class="prof-item">
+                <div class="lbl">Client / Loading Remarks</div>
+                <div class="val">${esc(lb.client_note || "Not specified")}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Created Date &amp; Time</div>
+                <div class="val">${fmtDateTime(lb.created_at)}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Vehicle Number</div>
+                <div class="val">${lb.vehicle_no ? `<span class="veh-pill">${esc(lb.vehicle_no)}</span>` : "Not assigned yet"}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Driver / Supervisor Remarks</div>
+                <div class="val">${esc(lb.supervisor_note || "—")}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Loaded Date &amp; Time</div>
+                <div class="val">${lb.loaded_at ? fmtDateTime(lb.loaded_at) : "Awaiting Supervisor"}</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">Invoice / Billing Info</div>
+                <div class="val">${lb.status === "billed"
+                  ? `${lb.invoice_no ? esc(lb.invoice_no) + " · " : ""}${fmtDateTime(lb.billed_at)}`
+                  : "Not billed yet"}</div>
+              </div>
+            </div>
+
+            <div class="prof-grid">
+              <div class="prof-item">
+                <div class="lbl">Total Assigned Qty</div>
+                <div class="val" style="color:var(--navy)">${totalAssigned} pcs</div>
+              </div>
+              <div class="prof-item">
+                <div class="lbl">${lb.status === "billed" ? "Total Billed Qty" : "Total Loaded Qty"}</div>
+                <div class="val" style="color:${curStage >= 2 ? "var(--green-text)" : "var(--muted)"}">${curStage >= 2 ? `${totalLoaded} pcs` : "Pending loading"}</div>
+              </div>
+            </div>
+
+            <div style="margin-top:14px">
+              <h3 style="margin:0 0 8px;font-size:15px">Jobs in This Loading Batch (${items.length})</h3>
+              <div class="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Job #</th>
+                      <th>Item</th>
+                      <th class="num">Assigned</th>
+                      <th class="num">Loaded</th>
+                      <th class="num">Curr. Finished Stock</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${items.map((it) => {
+                      const dedHtml = Array.isArray(it.deductions) && it.deductions.length
+                        ? `<div class="subtitle" style="font-size:11px;margin-top:3px">From: ${it.deductions.map((d) => {
+                            const pb = prodById.get(d.batch_id);
+                            const label = pb ? (pb.batch_no || pb.batchNo) : (d.batch_no || "Batch");
+                            return pb
+                              ? `<a class="batch-link" style="font-size:11px" onclick="openProdBatchSummary('${pb.id}')">${esc(label)}</a> (${d.qty})`
+                              : `${esc(label)} (${d.qty})`;
+                          }).join(", ")}</div>`
+                        : "";
+                      return `
+                        <tr>
+                          <td>
+                            <b>${esc(it.job_no)}</b>
+                            ${it.client_filter ? ` <span class="pill pill-gray" style="font-size:10.5px">${esc(it.client_filter)}</span>` : ""}
+                            ${dedHtml}
+                          </td>
+                          <td>${esc(it.item || "—")}</td>
+                          <td class="num"><span class="pill pill-navy">${it.assigned_qty}</span></td>
+                          <td class="num">${curStage >= 2 ? `<span class="pill pill-green">${it.loaded_qty}</span>` : "—"}</td>
+                          <td class="num">${totalFinishedAvailableForJob(it.job_no)}</td>
+                        </tr>`;
+                    }).join("") || `<tr><td colspan="5" class="empty">No jobs in this loading batch.</td></tr>`}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="modal-actions">
+              ${lb.status === "draft"
+                ? `<button class="sm pri" onclick="closeModal();sendDraftToSupervisor('${lb.id}')">Assign to Supervisor</button>
+                   <button class="sm" onclick="closeModal();openEditLoadingBatchModal('${lb.id}')">Edit Draft</button>`
+                : ""}
+              ${lb.status === "pending_loading"
+                ? `<button class="sm" onclick="closeModal();movePendingToDraft('${lb.id}')">Move Back to Draft</button>
+                   <button class="sm" onclick="closeModal();openEditLoadingBatchModal('${lb.id}')">Edit</button>`
+                : ""}
+              ${lb.status === "loaded"
+                ? `<button class="sm" onclick="closeModal();openEditLoadingBatchModal('${lb.id}')">Edit Loaded Qty</button>`
+                : ""}
+              <button class="sm pri" onclick="closeModal()">Done</button>
+            </div>
+          </div>
+        </div>`;
+    }
+
+    async function removeLoadingItem(lbId, itemId) {
+      try {
+        const { error } = await db.from("inv_loading_items").delete().eq("id", itemId);
+        if (error) throw error;
+        await loadInventoryData();
+        toast("Removed job from loading batch (stock freed).");
+        openEditLoadingBatchModal(lbId);
+      } catch (err) {
+        toast("Remove failed: " + err.message, true);
+      }
+    }
+
+    async function saveEditLoadingBatch(lbId) {
+      const lb = state.loadingBatches.find((x) => x.id === lbId);
+      if (!lb) return;
+      const isLoaded = lb.status === "loaded";
+      const newNo = ($("#elb-no")?.value || "").trim().toUpperCase();
+      const newNote = ($("#elb-note")?.value || "").trim();
+      if (!newNo) return toast("Loading Batch # cannot be empty.", true);
+
+      const patch = { loading_batch_no: newNo, client_note: newNote };
+      if (isLoaded) {
+        const veh = ($("#elb-veh")?.value || "").trim().toUpperCase();
+        if (!veh || veh.length < 4) return toast("Enter a valid Vehicle Number.", true);
+        patch.vehicle_no = veh;
+        patch.supervisor_note = ($("#elb-snote")?.value || "").trim();
+      }
+
+      const itemUpdates = [];
+      for (const it of (lb.items || [])) {
+        const val = parseInt($(`#elb-it-${it.id}`)?.value, 10);
+        const maxAvail = isLoaded
+          ? totalFinishedAvailableForJob(it.job_no)
+          : freeToAssignForJob(it.job_no, lb.id, false);
+        if (isNaN(val) || val < (isLoaded ? 0 : 1)) return toast(`Invalid quantity for ${it.job_no}.`, true);
+        if (val > maxAvail) return toast(`${it.job_no}: Cannot exceed ${isLoaded ? "available finished goods" : "free unreserved stock"} (${maxAvail}).`, true);
+        itemUpdates.push({ id: it.id, val });
+      }
+
+      const addSel = $("#elb-add-job");
+      const addJobNo = addSel?.value || "";
+      const addQtyRaw = $("#elb-add-qty")?.value;
+      let newItemToInsert = null;
+      if (!isLoaded && addJobNo) {
+        const addQty = parseInt(addQtyRaw, 10);
+        const freeAvail = freeToAssignForJob(addJobNo, lb.id, false);
+        if (!addQty || addQty <= 0) return toast(`Enter a valid quantity for ${addJobNo}.`, true);
+        if (addQty > freeAvail) return toast(`${addJobNo}: Cannot exceed free unreserved stock (${freeAvail}).`, true);
+        const opt = addSel.options[addSel.selectedIndex];
+        newItemToInsert = {
+          company_id: me.company_id,
+          loading_batch_id: lb.id,
+          job_no: addJobNo,
+          item: opt?.dataset?.item || "",
+          client_filter: "",
+          assigned_qty: addQty,
+          loaded_qty: 0
+        };
+      }
+
+      try {
+        const { error: lbErr } = await db.from("inv_loading_batches").update(patch).eq("id", lb.id);
+        if (lbErr) throw lbErr;
+
+        for (const u of itemUpdates) {
+          const col = isLoaded ? { loaded_qty: u.val } : { assigned_qty: u.val };
+          const { error: iErr } = await db.from("inv_loading_items").update(col).eq("id", u.id);
+          if (iErr) throw iErr;
+        }
+
+        if (newItemToInsert) {
+          const { error: insErr } = await db.from("inv_loading_items").insert(newItemToInsert);
+          if (insErr) throw insErr;
+        }
+
+        await loadInventoryData();
+        closeModal();
+        toast(`Updated Loading Batch ${newNo}!`);
+        render();
+      } catch (err) {
+        toast("Update failed: " + err.message, true);
+      }
+    }
+// ... existing code ... -->
